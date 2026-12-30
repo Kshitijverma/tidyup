@@ -1,0 +1,51 @@
+/// The tidyup window. For now it only shows the chosen folder.
+namespace tidyup.desktop
+
+@derive(Copy, Eq)
+pub enum Msg { Browse }
+
+pub struct State {
+    folder: str,
+    note: str = "",
+    theme: ui.tokens.Theme,
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = if s.theme is .Light { ui.Theme.light() } else { ui.Theme.dark() }
+    let root = v.style(ui.Style { bg: .Some(t.bg), color: .Some(t.text), pad: ui.Insets.all(20.0) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.label(s.folder)
+            v.space()
+            ui.kit.button(mut v, "browse", "Browse", ui.kit.ButtonStyle {}, s.theme, .Browse)
+        }
+        if !s.note.is_empty() { v.text("note", s.note, muted) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Win } {
+        let s = State { folder: downloads() ?? "", theme: system_theme() }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        while r.next(
+            mut s,
+            { s, mut sh =>
+                let size = ui.Size { w: 720.0, h: 480.0 }
+                sh.window_with(ui.app.MAIN, "tidyup", ui.app.WindowSpec { kind: .Standard { initial_size: size }, theme: s.theme })
+            },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut _cmds =>
+                match msg {
+                    .Browse => match pick_folder(s.folder) {
+                        .Folder { path } => { s.folder = path.clone(); s.note = "" }
+                        .Cancelled => {}
+                        .Failed => s.note = "Couldn't open the folder picker."
+                    }
+                }
+            },
+        ) {}
+        if r.open_error_count() > 0 { 2 } else { 0 }
+    }
+}

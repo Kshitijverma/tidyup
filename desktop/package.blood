@@ -1,0 +1,20 @@
+/// The tidyup window. `build.ps1` builds it.
+Package {
+    name: "tidyup.desktop"
+    version: "0.1.0"
+    entry: "tidyup.desktop.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["tidyup_win_*"]
+        windows: Link {
+            c_sources: ["win/tidyup_win.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["advapi32", "ole32", "shell32", "user32", "uuid"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

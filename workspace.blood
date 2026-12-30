@@ -1,0 +1,5 @@
+/// The command line tool lives at the root. The window lives in `desktop`.
+Workspace {
+    toolchain: "0.0.26"
+    members: [".", "desktop"]
+}

@@ -1,0 +1,45 @@
+/// Windows features the window needs: the folder picker, Downloads, and light or dark mode.
+namespace tidyup.desktop
+
+/// The C functions in `win/tidyup_win.c`.
+pub extern service Win {
+    fn apps_light() -> i32 = "tidyup_win_apps_light"
+    fn downloads(mut out: [u8]) -> i32 = "tidyup_win_downloads"
+    fn pick_folder(start: [u8], mut out: [u8]) -> i32 = "tidyup_win_pick_folder"
+}
+
+/// Room for the longest Windows path (32,767 UTF-16 units) as UTF-8.
+priv const PATH_BYTES: u64 = 98304
+
+/// How asking for a folder ended.
+@derive(Eq, Show)
+pub enum Picked {
+    Folder { path: str },
+    Cancelled,
+    Failed,
+}
+
+/// The theme Windows asks apps to use, or dark if it doesn't say.
+pub fn system_theme() -> ui.tokens.Theme needs { Win } {
+    if Win.apps_light() == 1 { .Light } else { .Dark }
+}
+
+priv fn path_of(buf: Vec<u8>, len: i32) -> Option<str> {
+    if len <= 0 { return .None }
+    try { Option<str>.Some(std.text.from_utf8_slice(buf[0..len.to_u64()])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The user's Downloads folder, wherever Windows keeps it.
+pub fn downloads() -> Option<str> needs { Win } {
+    let buf = Vec.filled<u8>(PATH_BYTES, 0)
+    let len = Win.downloads(mut buf)
+    path_of(buf, len)
+}
+
+/// Asks for a folder, starting in `start`.
+pub fn pick_folder(start: str) -> Picked needs { Win } {
+    let buf = Vec.filled<u8>(PATH_BYTES, 0)
+    let len = Win.pick_folder(std.bytes.of_str(start), mut buf)
+    if len == 0 { return .Cancelled }
+    if path_of(buf, len) is .Some(path) { .Folder { path } } else { .Failed }
+}

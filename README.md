@@ -37,10 +37,14 @@ don't mention uses the usual folder. A mistake in the file stops the run before 
 
 Needs Blood 0.0.26. Blood is pre-alpha, so other versions may not work. Tested on Windows 11 only.
 
-```sh
+```powershell
 blood test
-blood build -o tidyup.exe
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
+
+This builds `tidyup.exe` and `tidyup-desktop.exe`, an early window that can only choose a folder so
+far. It needs Clang, the Visual Studio C++ Build Tools and a Windows SDK. The plan for the window is
+in [docs/desktop-v1.md](docs/desktop-v1.md).
 
 ## License
 
