@@ -30,10 +30,10 @@ Installer, drag and drop, background tidying, and a destination for a single fil
 
 ## Build order
 
-1. Build a bare window from this repository with one command. Check the folder picker and light/dark setting.
-2. Share the sorting code between both tools. Add ticked-only moves, failure reasons and saving rules.
-3. Main window.
-4. Rules screen.
+1. Done: build a bare window from this repository with one command. Check the folder picker and light/dark setting.
+2. Done: share the sorting code between both tools. Add ticked-only moves and failure reasons.
+3. Done: main window.
+4. Rules screen, including saving rules.
 5. Final checks.
 
 ## Finished when

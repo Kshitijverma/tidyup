@@ -1,4 +1,6 @@
 # Builds the command line tool (tidyup.exe) and the window (tidyup-desktop.exe).
+# With -Test, runs every test instead.
+param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 
 # Blood trusts Microsoft's headers only where these variables say they are.
@@ -16,6 +18,10 @@ if (-not $env:WindowsSdkDir) {
 
 Push-Location $PSScriptRoot
 try {
+    if ($Test) {
+        & blood test
+        exit $LASTEXITCODE
+    }
     foreach ($program in @(@('tidyup.main', 'tidyup.exe'), @('tidyup.desktop.main', 'tidyup-desktop.exe'))) {
         & blood build $program[0] -o $program[1]
         if ($LASTEXITCODE -ne 0) { throw "Could not build $($program[1])." }

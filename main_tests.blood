@@ -69,6 +69,8 @@ test "undo refuses to overwrite and keeps the entry" {
         put("a.png", "second")?
         let out = undo("/d")?
         assert out.done == 0 && out.failed.len() == 1
+        assert out.failed[0].why == "a file with that name is already there"
+        assert undoable("/d")? == 1
         assert std.sys.Fs.read_text("/d/a.png")? == "second"
         assert std.sys.Fs.read_text("/d/Images/a.png")? == "first"
         assert std.sys.Fs.exists("/d/.tidyup-log")?
@@ -107,5 +109,19 @@ test "files go to the chosen folder and undo brings them back" {
         assert !std.sys.Fs.exists("/d/Images")?
         assert undo("/d")?.done == 1
         assert std.sys.Fs.exists("/d/a.png")?
+    }
+}
+
+test "only the given moves happen, and a missing file is reported" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        for name in ["a.png", "b.png", "c.png"] { put(name, name)? }
+        let moves = plan("/d", load_settings("/d")?)?
+        std.sys.Fs.remove("/d/b.png")?
+        let out = apply("/d", [moves[0].clone(), moves[1].clone()])?
+        assert out.done == 1 && out.failed.len() == 1
+        assert out.failed[0].planned.from == "b.png" && out.failed[0].why == "it is no longer in the folder"
+        assert std.sys.Fs.exists("/d/c.png")? && undoable("/d")? == 1
+        assert undo("/d")?.done == 1 && undoable("/d")? == 0
     }
 }

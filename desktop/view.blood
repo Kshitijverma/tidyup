@@ -1,0 +1,307 @@
+/// How the window looks.
+namespace tidyup.desktop
+
+/// The window's colors.
+priv struct Palette {
+    bg: ui.Color,
+    card: ui.Color,
+    line: ui.Color,
+    text: ui.Color,
+    muted: ui.Color,
+    accent: ui.Color,
+    /// Text on `accent`.
+    on_accent: ui.Color,
+    good: ui.Color,
+    warn: ui.Color,
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+priv fn palette(theme: ui.tokens.Theme) -> Palette {
+    match theme {
+        .Dark => Palette {
+            bg: rgb(0x1b1c1f), card: rgb(0x26272b), line: rgb(0x36383e), text: rgb(0xf3f4f6), muted: rgb(0xa5a9b2)
+            accent: rgb(0x5cc3ff), on_accent: rgb(0x00202f), good: rgb(0x7ccd8e), warn: rgb(0xe9b85f)
+        }
+        .Light => Palette {
+            bg: rgb(0xf3f4f7), card: rgb(0xffffff), line: rgb(0xdfe2e8), text: rgb(0x1b1c1f), muted: rgb(0x5a606b)
+            accent: rgb(0x0062b8), on_accent: rgb(0xffffff), good: rgb(0x1f6f3a), warn: rgb(0x8a5500)
+        }
+    }
+}
+
+/// The icon and color for a file, by its built-in type.
+priv fn file_icon(name: str, theme: ui.tokens.Theme) -> (str, ui.Color) {
+    let look: (str, u32, u32) = match tidyup.category(name) {
+        "Images" => ("photo", 0xc4a1ff, 0x7440c4),
+        "Videos" => ("video", 0xff9bb3, 0xb52b52),
+        "Audio" => ("waveform.badge.plus", 0xffb27a, 0xa84d00),
+        "Documents" => ("doc.text", 0x7fb8ff, 0x1c62b5),
+        "Spreadsheets" => ("chart.bar", 0x7ccd8e, 0x1f6f3a),
+        "Archives" => ("tray", 0xe9cf6a, 0x7a5c00),
+        "Installers" => ("square.and.arrow.down", 0x6ed3cf, 0x0b6b68),
+        "Code" => ("chevron.left.forwardslash.chevron.right", 0x9fb0ff, 0x3f4fc0),
+        _ => ("doc", 0xa5a9b2, 0x5a606b),
+    }
+    let (icon, dark, light) = look
+    (icon, rgb(if theme is .Dark { dark } else { light }))
+}
+
+priv fn sized(pt: f32, face: u8, color: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) }
+}
+
+/// The last part of a path, or all of it for a drive such as `E:\`.
+pub fn folder_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    let last = parts.pop() ?? ""
+    if last.is_empty() { path.clone() } else { last }
+}
+
+/// `text` cut in the middle to fit `max` points, so a file's extension stays visible.
+priv fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, max: f32) -> str {
+    if v.measure_text(text, font) <= max { return text.clone() }
+    let lo: u64 = 0
+    let hi = text.len()
+    let best = "…"
+    while lo < hi {
+        let keep = (lo + hi + 1) / 2
+        let head = text.floor_char_boundary(keep - keep / 3)
+        let tail = text.len() - keep / 3
+        while !text.is_char_boundary(tail) { tail += 1 }
+        let cut = "${text[0..head]}…${text[tail..text.len()]}"
+        if v.measure_text(cut, font) <= max { best = cut; lo = keep } else { hi = keep - 1 }
+    }
+    best
+}
+
+@derive(Copy, Eq)
+priv enum Look { Main, Plain, Quiet }
+
+/// A button with an icon and, unless `label` is hidden, its text.
+priv fn button(mut v: ui.View<Msg>, key: str, icon: str, label: str, look: Look, enabled: bool, p: Palette, msg: Msg) {
+    let (bg, ink, line) = match look {
+        .Main if !enabled => (p.line, p.text, p.line)
+        .Main => (p.accent, p.on_accent, p.accent)
+        .Plain => (p.card, p.text, p.line)
+        .Quiet => (ui.Color.clear(), p.muted, ui.Color.clear())
+    }
+    let over = if look is .Quiet { p.line } else { ui.Color.over_srgb(bg, ink, 0.09) }
+    let pressed = if look is .Quiet { p.line } else { ui.Color.over_srgb(bg, ink, 0.18) }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(bg), hover_bg: if enabled { .Some(over) } else { .None }, pressed_bg: if enabled { .Some(pressed) } else { .None }
+        border_w: 1.0, border: .Some(line), radius: 7.0, pad: ui.Insets.xy(if look is .Quiet { 8.0 } else { 14.0 }, 0.0)
+        opacity: if enabled { 1.0 } else { 0.4 }, focus_for: id
+    })
+    let text = v.style(sized(13.0, ui.FACE_SEMIBOLD, ink))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(msg) } else { v.describe(ui.DISABLED, "") }
+        v.describe_label(label)
+        v.system_symbol("icon", icon, 16.0, 14.0, ui.FACE_REGULAR, .Color { color: ink })
+        v.decorative()
+        if !(look is .Quiet) { v.text("label", label, text) }
+    }
+}
+
+/// A tick box. The caller makes it, or the row around it, clickable.
+priv fn tick_mark(mut v: ui.View<Msg>, ticks: Ticks, p: Palette) {
+    let on = !(ticks is .None)
+    let st = v.style(ui.Style {
+        radius: 4.0, border_w: 1.5
+        bg: .Some(if on { p.accent } else { ui.Color.clear() }), border: .Some(if on { p.accent } else { p.muted })
+    })
+    v.stack("tick", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: st }) { mut v =>
+        v.decorative()
+        match ticks {
+            .All => v.system_symbol("yes", "checkmark", 18.0, 11.0, ui.FACE_BOLD, .Color { color: p.on_accent })
+            .Some => v.system_symbol("part", "minus", 18.0, 11.0, ui.FACE_BOLD, .Color { color: p.on_accent })
+            .None => {}
+        }
+    }
+}
+
+/// A tick box that is its own button.
+priv fn tick_button(mut v: ui.View<Msg>, key: str, label: str, ticks: Ticks, p: Palette, msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { pad: ui.Insets.all(6.0), radius: 6.0, hover_bg: .Some(p.line), focus_for: id })
+    v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
+        v.on_click(msg)
+        v.describe_switch(ticks is .All)
+        v.describe_label(label)
+        tick_mark(mut v, ticks, p)
+    }
+}
+
+priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let tile = v.style(ui.Style { bg: .Some(p.accent.with_alpha(0.16)), radius: 10.0, pad: ui.Insets.all(10.0) })
+    let title = sized(20.0, ui.FACE_SEMIBOLD, p.text)
+    let path = sized(12.0, ui.FACE_REGULAR, p.muted)
+    let room = width - 290.0
+    v.row("top", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 16.0 } }) { mut v =>
+        v.stack("tile", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, style: tile }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", "folder.fill", 24.0, 22.0, ui.FACE_REGULAR, .Color { color: p.accent })
+        }
+        v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+            let name = if s.folder.is_empty() { "No folder chosen" } else { folder_name(s.folder) }
+            v.text("name", fit(mut v, name, title.font, room), v.style(title))
+            v.describe_heading()
+            if !s.folder.is_empty() { v.text("path", fit(mut v, s.folder, path.font, room), v.style(path)) }
+        }
+        button(mut v, "refresh", "arrow.clockwise", "Refresh", .Quiet, true, p, .Refresh)
+        button(mut v, "browse", "folder", "Browse", .Plain, true, p, .Browse)
+    }
+}
+
+/// A tinted box listing the files that did not move.
+priv fn failures(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.card, p.warn, 0.12)), border_w: 1.0, border: .Some(p.warn.with_alpha(0.5)), radius: 10.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 8.0, bottom: 12.0 } })
+    let head = v.style(sized(13.0, ui.FACE_SEMIBOLD, p.warn))
+    let line = sized(13.0, ui.FACE_REGULAR, p.text)
+    v.col("failed", ui.Box { gap: 4.0, style: st }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.system_symbol("icon", "exclamationmark.triangle", 16.0, 14.0, ui.FACE_REGULAR, .Color { color: p.warn })
+            v.decorative()
+            v.text("title", "${tidyup.files(s.failed.len())} couldn't be moved", head)
+            v.space()
+            button(mut v, "dismiss", "xmark", "Dismiss", .Quiet, true, p, .Dismiss)
+        }
+        let shown = std.num.min(s.failed.len(), 4)
+        for i in 0..shown {
+            let f = s.failed[i]
+            v.item_styled(i, fit(mut v, "${f.planned.from}: ${f.why}", line.font, width - 80.0), v.style(line))
+        }
+        if s.failed.len() > shown { v.text("more", "and ${s.failed.len() - shown} more", v.style(sized(13.0, ui.FACE_REGULAR, p.muted))) }
+    }
+}
+
+priv fn file_row(s: State, i: u64, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let m = s.moves[i]
+    let on = s.ticked[i]
+    let id = v.id_at("", i)
+    let st = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }, hover_bg: .Some(ui.Color.over_srgb(p.card, p.text, 0.05)), pressed_bg: .Some(ui.Color.over_srgb(p.card, p.text, 0.09)), focus_for: id })
+    let (icon, tint) = file_icon(m.from, s.theme)
+    let name = sized(13.0, ui.FACE_REGULAR, if on { p.text } else { p.muted })
+    let hint = sized(12.0, ui.FACE_REGULAR, p.warn)
+    let new_name = m.to.split("/")[1].clone()
+    let renamed = new_name != m.from
+    let room = width - 150.0
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 12.0, style: st }) { mut v =>
+        v.on_click(.Tick(i))
+        v.describe_switch(on)
+        v.describe_label(if renamed { "${m.from}, saved as $new_name" } else { m.from.clone() })
+        tick_mark(mut v, if on { .All } else { .None }, p)
+        v.system_symbol("icon", icon, 18.0, 15.0, ui.FACE_REGULAR, .Color { color: if on { tint } else { p.muted } })
+        v.decorative()
+        v.text("name", fit(mut v, m.from, name.font, if renamed { room * 0.5 } else { room }), v.style(name))
+        if renamed {
+            v.space()
+            v.text("as", fit(mut v, "Saved as $new_name", hint.font, room * 0.45), v.style(hint))
+        }
+    }
+}
+
+priv fn group_card(s: State, g: u64, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let name = s.groups[g].name
+    let folded = s.is_folded(g)
+    let total = s.groups[g].moves.len()
+    let on = s.group_count(g)
+    let card = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.line), radius: 10.0, clip_children: true })
+    let title = sized(14.0, ui.FACE_SEMIBOLD, p.text)
+    let count = v.style(sized(12.0, ui.FACE_REGULAR, p.muted))
+    v.col_ix(g, ui.Box { style: card }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 2.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            tick_button(mut v, "all", "Every file for $name", s.group_ticks(g), p, .TickGroup(g))
+            let fold_id = v.scope_id().child("fold")
+            let fold = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(6.0, 0.0), hover_bg: .Some(ui.Color.over_srgb(p.card, p.text, 0.05)), focus_for: fold_id })
+            v.row("fold", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, style: fold }) { mut v =>
+                v.on_click(.Fold(g))
+                v.describe(if folded { 0 } else { ui.EXPANDED }, "")
+                v.describe_label("$name, ${tidyup.files(total)}")
+                v.system_symbol("icon", "folder.fill", 18.0, 16.0, ui.FACE_REGULAR, .Color { color: p.accent })
+                v.decorative()
+                v.text("name", fit(mut v, name, title.font, width - 240.0), v.style(title))
+                v.space()
+                v.text("count", if on == total { tidyup.files(total) } else { "$on of ${tidyup.files(total)}" }, count)
+                v.system_symbol("chevron", if folded { "chevron.right" } else { "chevron.down" }, 14.0, 11.0, ui.FACE_REGULAR, .Color { color: p.muted })
+                v.decorative()
+            }
+        }
+        if !folded {
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
+            v.col("files", ui.Box { pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                for i in s.groups[g].moves { file_row(s, i, mut v, p, width) }
+            }
+        }
+    }
+}
+
+/// A large icon, a title and a line of detail, in the middle of the window.
+priv fn message(mut v: ui.View<Msg>, icon: str, tint: ui.Color, title: str, detail: str, p: Palette) {
+    let disc = v.style(ui.Style { bg: .Some(tint.with_alpha(0.15)), corners: .Circle, pad: ui.Insets.all(20.0) })
+    let big = v.style(ui.Style { font: ui.Font.aligned(18.0, ui.FACE_SEMIBOLD, .Center), color: .Some(p.text) })
+    let small = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(p.muted) })
+    v.col("message", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.stack("disc", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 72.0 }, style: disc }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", icon, 32.0, 28.0, ui.FACE_REGULAR, .Color { color: tint })
+        }
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+        v.text_box("title", title, .Fill, .Hug, big)
+        v.text_box("detail", detail, .Fill, .Hug, small)
+    }
+}
+
+priv fn footer(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let bar = v.style(ui.Style { bg: .Some(p.card), pad: ui.Insets.xy(24.0, 14.0) })
+    v.rect("edge", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
+    v.row("bottom", ui.Box { align: .Center, gap: 10.0, style: bar }) { mut v =>
+        if !s.note.is_empty() {
+            v.system_symbol("done", "checkmark", 16.0, 14.0, ui.FACE_REGULAR, .Color { color: p.good })
+            v.decorative()
+            v.text("note", s.note, v.style(sized(13.0, ui.FACE_SEMIBOLD, p.good)))
+            v.describe_live_polite()
+        } else {
+            v.text("note", "Files move only when you press the Move button.", v.style(sized(12.0, ui.FACE_REGULAR, p.muted)))
+        }
+        v.space()
+        if s.undoable > 0 {
+            button(mut v, "undo", "arrow.uturn.backward", "Undo ${tidyup.files(s.undoable)}", .Plain, true, p, .Undo)
+        }
+        let n = if s.problem.is_empty() { s.count() } else { 0 }
+        button(mut v, "apply", "arrow.right", if n == 0 { "Move files" } else { "Move ${tidyup.files(n)}" }, .Main, n > 0, p, .Apply)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.theme)
+    let width = v.width()
+    let root = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text) })
+    v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
+    v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Browse)
+    if s.undoable > 0 { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        header(s, mut v, p, width)
+        if !s.failed.is_empty() {
+            v.col("notice", ui.Box { pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 12.0 } }) { mut v => failures(s, mut v, p, width) }
+        }
+        if !s.problem.is_empty() {
+            message(mut v, "exclamationmark.triangle", p.warn, "Can't tidy this folder yet", s.problem, p)
+        } else if s.moves.is_empty() {
+            message(mut v, "checkmark", p.good, "All tidy", "There are no loose files to sort in this folder.", p)
+        } else {
+            v.row("summary", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 35.0, top: 0.0, right: 40.0, bottom: 8.0 } }) { mut v =>
+                tick_button(mut v, "all", "Every file", s.all_ticks(), p, .TickAll)
+                v.text("ticked", "${s.count()} of ${tidyup.files(s.moves.len())} selected", v.style(sized(13.0, ui.FACE_REGULAR, p.text)))
+                v.space()
+                let n = s.groups.len()
+                v.text("into", if n == 1 { "into 1 folder" } else { "into $n folders" }, v.style(sized(12.0, ui.FACE_REGULAR, p.muted)))
+            }
+            v.scroll("plan", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 20.0 } }) { mut v =>
+                for g in 0..s.groups.len() { group_card(s, g, mut v, p, width) }
+            }
+        }
+        footer(s, mut v, p)
+    }
+}

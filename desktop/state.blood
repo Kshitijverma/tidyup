@@ -1,0 +1,186 @@
+/// What the window shows, and what each button does to it.
+namespace tidyup.desktop
+
+/// Plans longer than this open folded, because Blood's mouse wheel moves only 24 points a notch.
+priv const LONG_PLAN: u64 = 60
+
+/// Something the user asked for.
+@derive(Copy, Eq)
+pub enum Msg {
+    Browse,
+    Refresh,
+    /// Ticks or unticks one move, by its place in the plan.
+    Tick(u64),
+    /// Ticks or unticks a whole destination.
+    TickGroup(u64),
+    TickAll,
+    /// Shows or hides a destination's files.
+    Fold(u64),
+    Apply,
+    Undo,
+    Dismiss,
+}
+
+/// One destination and the places of its moves in the plan.
+pub struct Group {
+    name: str,
+    moves: Vec<u64>,
+}
+
+/// How many of some moves are ticked.
+@derive(Copy, Eq, Show)
+pub enum Ticks { All, Some, None }
+
+pub struct State {
+    folder: str,
+    theme: ui.tokens.Theme,
+    moves: Vec<tidyup.Move> = [],
+    ticked: Vec<bool> = [],
+    groups: Vec<Group> = [],
+    /// Lowercase names of the destinations whose files are hidden.
+    folded: Set<str> = Set.new(),
+    /// Why there is no plan, or empty.
+    problem: str = "",
+    /// What the last action did, or empty.
+    note: str = "",
+    failed: Vec<tidyup.Failure> = [],
+    undoable: u64 = 0,
+}
+
+/// How many moves are ticked.
+pub fn State.count(s: State) -> u64 {
+    let n: u64 = 0
+    for on in s.ticked { if on { n += 1 } }
+    n
+}
+
+/// How many of `n` moves are ticked, given that `on` are.
+priv fn ticks(on: u64, n: u64) -> Ticks {
+    if on == 0 { .None } else if on == n { .All } else { .Some }
+}
+
+/// The tick box for the whole plan.
+pub fn State.all_ticks(s: State) -> Ticks { ticks(s.count(), s.moves.len()) }
+
+/// How many moves of group `g` are ticked.
+pub fn State.group_count(s: State, g: u64) -> u64 {
+    let n: u64 = 0
+    for i in s.groups[g].moves { if s.ticked[i] { n += 1 } }
+    n
+}
+
+/// The tick box for group `g`.
+pub fn State.group_ticks(s: State, g: u64) -> Ticks { ticks(s.group_count(g), s.groups[g].moves.len()) }
+
+/// Whether group `g`'s files are hidden.
+pub fn State.is_folded(s: State, g: u64) -> bool { s.folded.contains(std.text.lower(s.groups[g].name)) }
+
+/// `moves` by destination, sorted by name. Windows ignores case in folder names, so this does too.
+priv fn group(moves: Vec<tidyup.Move>) -> Vec<Group> {
+    let at: Map<str, u64> = Map.new()
+    let out: Vec<Group> = []
+    for i in 0..moves.len() {
+        let name = moves[i].to.split("/")[0].clone()
+        let key = std.text.lower(name)
+        if at.lookup(key) is .Some(g) {
+            out[g].moves.push(i)
+        } else {
+            at.insert(key, out.len())
+            out.push(Group { name, moves: [i] })
+        }
+    }
+    out.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    out
+}
+
+/// Makes a fresh plan. Files the user unticked stay unticked, so a second Apply can't move them.
+pub fn State.load(mut s: State) needs { std.sys.Fs } {
+    let off: Set<str> = Set.new()
+    for i in 0..s.moves.len() { if !s.ticked[i] { let _ = off.insert(s.moves[i].from.clone()) } }
+    s.moves = []
+    s.problem = ""
+    s.undoable = 0
+    if s.folder.is_empty() {
+        s.problem = "Choose a folder to tidy."
+    } else {
+        try {
+            s.undoable = tidyup.undoable(s.folder)?
+            s.moves = tidyup.plan(s.folder, tidyup.load_settings(s.folder)?)?
+        } catch {
+            std.sys.IoError { path, .. } => s.problem = "Can't read $path."
+            tidyup.BadSetting { line, why } => s.problem = "Line $line of .tidyup.conf: $why. Fix it, then refresh."
+            std.Malformed { .. } => s.problem = ".tidyup.conf or .tidyup-log isn't readable text."
+        }
+    }
+    s.ticked = s.moves.map { m => !off.contains(m.from) }
+    s.groups = group(s.moves)
+}
+
+/// Switches to another folder.
+pub fn State.open(mut s: State, folder: str) needs { std.sys.Fs } {
+    s.folder = folder.clone()
+    s.moves = []
+    s.ticked = []
+    s.folded = Set.new()
+    s.note = ""
+    s.failed = []
+    s.load()
+    if s.moves.len() > LONG_PLAN {
+        for g in s.groups { let _ = s.folded.insert(std.text.lower(g.name)) }
+    }
+}
+
+priv fn State.finish(mut s: State, verb: str, move out: tidyup.Outcome) needs { std.sys.Fs } {
+    s.note = if out.done > 0 { "$verb ${tidyup.files(out.done)}" } else { "" }
+    s.failed = out.failed.clone()
+    s.load()
+}
+
+/// Moves the ticked files, then makes a fresh plan.
+pub fn State.apply(mut s: State) needs { std.sys.Fs } {
+    let chosen: Vec<tidyup.Move> = []
+    for i in 0..s.moves.len() { if s.ticked[i] { chosen.push(s.moves[i].clone()) } }
+    if chosen.is_empty() || !s.problem.is_empty() { return }
+    try {
+        let out = tidyup.apply(s.folder, chosen)?
+        s.finish("Moved", move out)
+    } catch {
+        std.sys.IoError { path, .. } => s.problem = "Nothing was moved, because $path can't be saved."
+        std.Malformed { .. } => s.problem = "Nothing was moved, because .tidyup-log isn't readable text."
+    }
+}
+
+/// Puts back the last run's files, then makes a fresh plan.
+pub fn State.undo(mut s: State) needs { std.sys.Fs } {
+    try {
+        let out = tidyup.undo(s.folder)?
+        s.finish("Put back", move out)
+    } catch {
+        std.sys.IoError { path, .. } => s.problem = "Undo stopped, because $path can't be used."
+        std.Malformed { .. } => s.problem = "Can't undo, because .tidyup-log isn't readable text."
+    }
+}
+
+/// Carries out every message except `Browse`, which needs a window.
+pub fn State.on(mut s: State, msg: Msg) needs { std.sys.Fs } {
+    match msg {
+        .Browse => {}
+        .Refresh => { s.note = ""; s.failed = []; s.load() }
+        .Tick(i) => s.ticked[i] = !s.ticked[i]
+        .TickGroup(g) => {
+            let on = !(s.group_ticks(g) is .All)
+            for i in s.groups[g].moves.clone() { s.ticked[i] = on }
+        }
+        .TickAll => {
+            let on = !(s.all_ticks() is .All)
+            for i in 0..s.ticked.len() { s.ticked[i] = on }
+        }
+        .Fold(g) => {
+            let key = std.text.lower(s.groups[g].name)
+            if !s.folded.remove(key) { let _ = s.folded.insert(key) }
+        }
+        .Apply => s.apply()
+        .Undo => s.undo()
+        .Dismiss => { s.note = ""; s.failed = [] }
+    }
+}

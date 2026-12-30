@@ -1,0 +1,131 @@
+/// Tests for the window's buttons and screen, run without a window or real files.
+namespace tidyup.desktop
+
+priv fn messy() -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/d")?
+    for name in ["a.png", "b.png", "c.pdf"] { std.sys.write_text("/d/$name", name)? }
+    let s = State { folder: "", theme: .Dark }
+    s.open("/d")
+    s
+}
+
+test "a folder opens with every file ticked and grouped by destination" {
+    provide { std.sys.MemFs } {
+        let s = messy()?
+        assert s.problem == "" && s.count() == 3 && s.all_ticks() == .All
+        assert s.groups.len() == 2 && s.groups[0].name == "Documents" && s.groups[1].moves == [0, 1]
+    }
+}
+
+test "tick boxes cover one file, a destination or everything" {
+    provide { std.sys.MemFs } {
+        let s = messy()?
+        s.on(.Tick(0))
+        assert s.group_ticks(1) == .Some && s.all_ticks() == .Some
+        s.on(.TickGroup(1))
+        assert s.group_ticks(1) == .All
+        s.on(.TickAll)
+        assert s.count() == 0 && s.all_ticks() == .None
+        s.on(.Apply)
+        assert std.sys.Fs.exists("/d/a.png")? && !std.sys.Fs.exists("/d/.tidyup-log")?
+    }
+}
+
+test "only ticked files move, unticked files stay unticked, and undo puts files back" {
+    provide { std.sys.MemFs } {
+        let s = messy()?
+        s.on(.Tick(0))
+        s.on(.Apply)
+        assert s.note == "Moved 2 files" && s.undoable == 2
+        assert s.moves.len() == 1 && s.moves[0].from == "a.png" && s.count() == 0
+        s.on(.Undo)
+        assert s.note == "Put back 2 files" && s.undoable == 0 && s.count() == 2
+        for name in ["a.png", "b.png", "c.pdf"] { assert std.sys.Fs.read_text("/d/$name")? == name }
+    }
+}
+
+test "a file that vanished is reported and the rest still move" {
+    provide { std.sys.MemFs } {
+        let s = messy()?
+        std.sys.Fs.remove("/d/b.png")?
+        s.on(.Apply)
+        assert s.note == "Moved 2 files" && s.failed.len() == 1 && s.failed[0].planned.from == "b.png"
+        s.on(.Dismiss)
+        assert s.failed.is_empty() && s.note == ""
+    }
+}
+
+test "a mistake in the settings file blocks moving" {
+    provide { std.sys.MemFs } {
+        let s = messy()?
+        std.sys.write_text("/d/.tidyup.conf", "nonsense")?
+        s.on(.Refresh)
+        assert s.problem.starts_with("Line 1 of .tidyup.conf")
+        s.on(.Apply)
+        assert std.sys.Fs.exists("/d/a.png")?
+        std.sys.Fs.remove("/d/.tidyup.conf")?
+        s.on(.Refresh)
+        assert s.problem == "" && s.count() == 3
+    }
+}
+
+test "a long plan opens folded with everything still ticked" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        for i in 0..61 { std.sys.write_text("/d/$i.png", "x")? }
+        let s = State { folder: "", theme: .Dark }
+        s.open("/d")
+        assert s.is_folded(0) && s.count() == 61
+        s.on(.Fold(0))
+        assert !s.is_folded(0)
+    }
+}
+
+test "folder names come from the end of the path" {
+    assert folder_name("C:\\Users\\me\\Downloads") == "Downloads"
+    assert folder_name("E:\\") == "E:\\"
+}
+
+test "the screen draws a plan, a folded group, failures, a problem and an empty folder" {
+    provide { std.sys.MemFs } {
+        let s = messy()?
+        let scene = ui.Scene.open<Msg>(256, 860.0, 660.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let plan = ui.key("root").child("plan")
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert scene.rect_of(plan) is .Some(_)
+        let before = scene.rect_of(ui.key("root").child("bottom"))
+        s.on(.Fold(1))
+        s.failed = [tidyup.Failure { planned: s.moves[0].clone(), why: "it is open" }]
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert scene.rect_of(ui.key("root").child("notice")) is .Some(_)
+        // The Move button stays on screen whatever else is shown.
+        assert scene.rect_of(ui.key("root").child("bottom")) == before
+        s.on(.Apply)
+        s.theme = .Light
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert scene.rect_of(plan) is .None && scene.rect_of(ui.key("root").child("message")) is .Some(_)
+    }
+}
+
+test "the wheel scrolls a long plan" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        for i in 10..60 { std.sys.write_text("/d/$i.png", "x")? }
+        let s = State { folder: "", theme: .Dark }
+        s.open("/d")
+        let scene = ui.Scene.open<Msg>(256, 860.0, 660.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let row = ui.key("root").child("plan").index(0).child("files").index(49)
+        let .Some(before) = scene.rect_of(row) else { assert false; return }
+        scene.input_with(mut s, .Wheel { x: 400.0, y: 400.0, dy: 5000.0 }, draw, { mut _s, move _msg, move cmds => move cmds })
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let .Some(after) = scene.rect_of(row) else { assert false; return }
+        assert before.y > 660.0 && after.y < 660.0
+    }
+}

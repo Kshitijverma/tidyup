@@ -17,6 +17,12 @@ tidyup --undo Downloads     # put back the files from the last run
 Don't let other programs write to the folder while it runs: the check for an existing name and the
 move are two separate steps.
 
+## Window
+
+`tidyup-desktop.exe` opens on Downloads, or on the folder you name. It lists each file under the
+folder it would go to. Untick anything that should stay, then press Move. Undo puts the last run
+back, and works across the window and the command line. Settings are still edited in the file below.
+
 ## Settings
 
 To use your own folders, put a file called `.tidyup.conf` in the folder you tidy:
@@ -38,12 +44,11 @@ don't mention uses the usual folder. A mistake in the file stops the run before 
 Needs Blood 0.0.26. Blood is pre-alpha, so other versions may not work. Tested on Windows 11 only.
 
 ```powershell
-blood test
-powershell -ExecutionPolicy Bypass -File build.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1 -Test    # run every test
+powershell -ExecutionPolicy Bypass -File build.ps1          # build both programs
 ```
 
-This builds `tidyup.exe` and `tidyup-desktop.exe`, an early window that can only choose a folder so
-far. It needs Clang, the Visual Studio C++ Build Tools and a Windows SDK. The plan for the window is
+This builds `tidyup.exe` and `tidyup-desktop.exe`. It needs Clang, the Visual Studio C++ Build Tools and a Windows SDK. The plan for the window is
 in [docs/desktop-v1.md](docs/desktop-v1.md).
 
 ## License
