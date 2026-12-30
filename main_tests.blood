@@ -1,0 +1,76 @@
+/// Tests for `tidyup`, run against an in-memory file system.
+namespace tidyup
+
+priv fn put(name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/d/$name", text)?
+}
+
+test "names split at the last dot" {
+    assert split_name("a.tar.gz") == ("a.tar", ".gz")
+    assert split_name("README") == ("README", "")
+    assert split_name(".env") == (".env", "")
+    assert split_name("odd.") == ("odd.", "")
+}
+
+test "categories ignore case" {
+    assert category("Photo.JPG") == "Images"
+    assert category("notes.pdf") == "Documents"
+    assert category("mystery.xyz") == "Other"
+    assert category("README") == "Other"
+}
+
+test "hidden files, shortcuts and unfinished downloads stay put" {
+    assert skipped(".env") && skipped("film.mp4.crdownload") && skipped("Game.LNK") && skipped("desktop.ini")
+    assert !skipped("film.mp4")
+}
+
+test "a plan changes nothing and leaves subfolders alone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/keep")?
+        put("keep/x.png", "x")?
+        put("a.png", "a")?
+        assert plan("/d")? == [Move { from: "a.png", to: "Images/a.png" }]
+        assert std.sys.Fs.exists("/d/a.png")? && !std.sys.Fs.exists("/d/Images")?
+    }
+}
+
+test "a clashing name never overwrites" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/Images")?
+        put("Images/a.png", "old")?
+        put("a.png", "new")?
+        let out = apply("/d", plan("/d")?)?
+        assert out.done == 1 && out.failed.is_empty()
+        assert std.sys.Fs.read_text("/d/Images/a.png")? == "old"
+        assert std.sys.Fs.read_text("/d/Images/a (1).png")? == "new"
+    }
+}
+
+test "undo reverses one run at a time" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        put("a.png", "a")?
+        let _ = apply("/d", plan("/d")?)?
+        put("b.pdf", "b")?
+        let _ = apply("/d", plan("/d")?)?
+        assert undo("/d")?.done == 1
+        assert std.sys.Fs.exists("/d/b.pdf")? && !std.sys.Fs.exists("/d/a.png")?
+        assert undo("/d")?.done == 1
+        assert std.sys.Fs.read_text("/d/a.png")? == "a"
+        assert !std.sys.Fs.exists("/d/.tidyup-log")?
+    }
+}
+
+test "undo refuses to overwrite and keeps the entry" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        put("a.png", "first")?
+        let _ = apply("/d", plan("/d")?)?
+        put("a.png", "second")?
+        let out = undo("/d")?
+        assert out.done == 0 && out.failed.len() == 1
+        assert std.sys.Fs.read_text("/d/a.png")? == "second"
+        assert std.sys.Fs.read_text("/d/Images/a.png")? == "first"
+        assert std.sys.Fs.exists("/d/.tidyup-log")?
+    }
+}

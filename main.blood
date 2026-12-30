@@ -1,0 +1,206 @@
+/// Sorts the files in one folder into subfolders by type. Previews by default, never overwrites a
+/// file, and can undo its last run.
+namespace tidyup
+
+/// The undo log, kept inside the tidied folder. Runs are separated by a blank line, and each line
+/// is `original name<TAB>new relative path`.
+priv const LOG: str = ".tidyup-log"
+
+/// Sorts the files in a folder into subfolders by type.
+@derive(cli.Command)
+@cli.Command(name: "tidyup")
+pub struct Options {
+    @cli.Command(help: "Move the files (without this, only show the plan)")
+    apply: bool,
+    @cli.Command(help: "Put back the files moved by the last run")
+    undo: bool,
+    @cli.Command(positional: true, help: "Folder to tidy", default: ".")
+    folder: str,
+}
+
+/// One planned move, relative to the tidied folder.
+@derive(Eq, Show)
+pub struct Move {
+    from: str,
+    to: str,
+}
+
+/// How many moves worked and which ones did not.
+pub struct Outcome {
+    done: u64,
+    failed: Vec<Move>,
+}
+
+/// Splits `name` into its stem and its extension (with the dot), or an empty extension.
+pub fn split_name(name: str) -> (str, str) {
+    let parts = name.split(".")
+    if parts.len() < 2 { return (name.clone(), "") }
+    let ext = parts[parts.len() - 1].clone()
+    let cut = name.len() - ext.len() - 1
+    if cut == 0 || ext.is_empty() { return (name.clone(), "") }
+    (name[0..cut].clone(), ".$ext")
+}
+
+/// The subfolder for a file called `name`.
+pub fn category(name: str) -> str {
+    let (_, ext) = split_name(name)
+    match std.text.lower(ext) {
+        ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp" | ".svg" | ".heic" | ".tif" | ".tiff" | ".ico" | ".avif" => "Images",
+        ".mp4" | ".mkv" | ".mov" | ".avi" | ".webm" | ".wmv" | ".m4v" => "Videos",
+        ".mp3" | ".wav" | ".flac" | ".m4a" | ".aac" | ".ogg" | ".opus" | ".wma" => "Audio",
+        ".pdf" | ".doc" | ".docx" | ".txt" | ".md" | ".rtf" | ".odt" | ".ppt" | ".pptx" | ".epub" => "Documents",
+        ".xls" | ".xlsx" | ".csv" | ".tsv" | ".ods" => "Spreadsheets",
+        ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".xz" | ".bz2" | ".zst" => "Archives",
+        ".exe" | ".msi" | ".msix" | ".dmg" | ".pkg" | ".deb" | ".rpm" | ".apk" | ".iso" => "Installers",
+        ".py" | ".js" | ".ts" | ".html" | ".css" | ".json" | ".c" | ".cpp" | ".h" | ".rs" | ".go" | ".java" | ".sh" | ".ps1" | ".sql" | ".ipynb" | ".blood" => "Code",
+        _ => "Other",
+    }
+}
+
+/// Whether a file should stay put: hidden and system files, shortcuts, unfinished downloads, and
+/// names the undo log could not hold.
+pub fn skipped(name: str) -> bool {
+    if name.starts_with(".") || name.contains("\t") || name.contains("\n") || name.contains("\r") { return true }
+    let low = std.text.lower(name)
+    if low == "desktop.ini" || low == "thumbs.db" { return true }
+    let (_, ext) = split_name(low)
+    match ext {
+        ".lnk" | ".url" | ".crdownload" | ".part" | ".partial" | ".download" | ".tmp" => true,
+        _ => false,
+    }
+}
+
+/// The moves that would tidy `folder`, sorted by name. Clashing names get ` (1)`, ` (2)`, and so on.
+pub fn plan(folder: str) -> Vec<Move> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(folder)? {
+        if e.kind == .File && !e.hidden && !skipped(e.name) { names.push(e.name.clone()) }
+    }
+    names.sort()
+    let taken: Set<str> = Set.new()
+    let moves: Vec<Move> = []
+    for name in names {
+        let dir = category(name)
+        let (stem, ext) = split_name(name)
+        let to = "$dir/$name"
+        let n: u64 = 0
+        while taken.contains(std.text.lower(to)) || std.sys.Fs.exists(std.path.join(folder, to))? {
+            n += 1
+            to = "$dir/$stem ($n)$ext"
+        }
+        let _ = taken.insert(std.text.lower(to))
+        moves.push(Move { from: name.clone(), to })
+    }
+    moves
+}
+
+/// Renames `from` to `to` inside `folder`, refusing if `to` already exists.
+priv fn move_one(folder: str, from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dest = std.path.join(folder, to)
+    if std.sys.Fs.exists(dest)? { fail std.sys.IoError { kind: .Exists, path: dest } }
+    std.sys.Fs.rename(std.path.join(folder, from), dest)?
+}
+
+/// The undo log's text, or nothing if there is no log.
+priv fn read_log(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(folder, LOG)
+    if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+}
+
+/// `moves` as one block of the undo log.
+priv fn log_block(moves: Vec<Move>) -> str {
+    std.text.join(moves.map { m => "${m.from}\t${m.to}" }, "\n")
+}
+
+/// Carries out `moves`. The undo log is saved first, so an interrupted run can still be undone.
+pub fn apply(folder: str, moves: Vec<Move>) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = Outcome { done: 0, failed: [] }
+    if moves.is_empty() { return out }
+    let old = read_log(folder)?
+    let block = log_block(moves)
+    let text = if old.is_empty() { block } else { "$old\n\n$block" }
+    std.sys.write_text(std.path.join(folder, LOG), text)?
+    for m in moves {
+        let ok = try {
+            std.sys.Fs.make_dir_all(std.path.join(folder, category(m.from)))?
+            move_one(folder, m.from, m.to)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if ok { out.done += 1 } else { out.failed.push(m.clone()) }
+    }
+    out
+}
+
+/// Puts back the files moved by the last run. Files that can't be put back stay in the log.
+pub fn undo(folder: str) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = Outcome { done: 0, failed: [] }
+    let log = read_log(folder)?
+    if log.is_empty() { return out }
+    let blocks = log.split("\n\n")
+    let last = blocks.pop() ?? ""
+    for line in last.split("\n") {
+        let cols = line.split("\t")
+        if cols.len() != 2 { continue }
+        let m = Move { from: cols[0].clone(), to: cols[1].clone() }
+        // A move that never happened, or a file since moved or deleted, has nothing to put back.
+        if !std.sys.Fs.exists(std.path.join(folder, m.to))? { continue }
+        let ok = try { move_one(folder, m.to, m.from)?; true } catch { std.sys.IoError { .. } => false }
+        if ok { out.done += 1 } else { out.failed.push(m) }
+    }
+    if !out.failed.is_empty() { blocks.push(log_block(out.failed)) }
+    let path = std.path.join(folder, LOG)
+    if blocks.is_empty() {
+        std.sys.Fs.remove(path)?
+    } else {
+        std.sys.write_text(path, std.text.join(blocks, "\n\n"))?
+    }
+    out
+}
+
+/// `1 file` or `n files`.
+priv fn files(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+/// Runs the command and returns its exit status: 0, or 1 if any file could not be moved.
+pub fn run(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if o.apply && o.undo {
+        std.sys.Stdio.eprintln("tidyup: use --apply or --undo, not both")
+        return 2
+    }
+    let out = if o.undo {
+        undo(o.folder)?
+    } else {
+        let moves = plan(o.folder)?
+        if moves.is_empty() {
+            std.sys.Stdio.write_out("Nothing to tidy.\n")?
+            return 0
+        }
+        if !o.apply {
+            for m in moves { std.sys.Stdio.write_out("${m.from}  ->  ${m.to}\n")? }
+            std.sys.Stdio.write_out("\n${files(moves.len())} to move. Nothing has changed yet; add --apply to move them.\n")?
+            return 0
+        }
+        apply(o.folder, moves)?
+    }
+    let verb = if o.undo { "Put back" } else { "Moved" }
+    std.sys.Stdio.write_out("$verb ${files(out.done)}.\n")?
+    if o.apply && out.done > 0 { std.sys.Stdio.write_out("Use --undo to put them back.\n")? }
+    for m in out.failed { std.sys.Stdio.eprintln("tidyup: could not move ${m.from} (it may be open, or the name is taken)") }
+    if out.failed.is_empty() { 0 } else { 1 }
+}
+
+/// The program entry.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run(cli.parse<Options>(std.os.args())?)?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("tidyup: cannot use $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("tidyup: the undo log is damaged")
+            1
+        },
+        u => cli.report(u),
+    }
+}
