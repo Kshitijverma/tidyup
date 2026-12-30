@@ -41,3 +41,7 @@ Needs Blood 0.0.26. Blood is pre-alpha, so other versions may not work. Tested o
 blood test
 blood build -o tidyup.exe
 ```
+
+## License
+
+[MIT](LICENSE)
