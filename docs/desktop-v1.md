@@ -33,7 +33,7 @@ Installer, drag and drop, background tidying, and a destination for a single fil
 1. Done: build a bare window from this repository with one command. Check the folder picker and light/dark setting.
 2. Done: share the sorting code between both tools. Add ticked-only moves and failure reasons.
 3. Done: main window.
-4. Rules screen, including saving rules.
+4. Done: rules screen, including saving rules.
 5. Final checks.
 
 ## Finished when

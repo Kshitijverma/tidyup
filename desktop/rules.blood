@@ -1,0 +1,161 @@
+/// The rules being edited, kept apart from the settings file until they are saved.
+namespace tidyup.desktop
+
+/// One rule: the nine types always have a row, and each extension rule has one.
+@derive(Eq)
+pub struct RuleRow {
+    /// A type such as `Images`, or an extension such as `.pdf`.
+    key: str,
+    folder: str,
+    /// Leaves these files where they are.
+    stay: bool,
+    /// The folder in the settings file, if it has this rule.
+    saved: Option<str>,
+}
+
+@derive(Eq)
+pub struct Draft {
+    rows: Vec<RuleRow>,
+    /// Extensions whose saved rules were removed.
+    removed: Vec<str>,
+    new_ext: str,
+    new_folder: str,
+}
+
+/// A row for `key`, which the settings file sends to `saved`.
+priv fn rule_row(key: str, saved: Option<str>) -> RuleRow {
+    let usual = if key.starts_with(".") { "" } else { key }
+    let folder = saved.clone() ?? usual.clone()
+    let stay = folder == "-"
+    RuleRow { key: key.clone(), folder: if stay { usual.clone() } else { folder }, stay, saved: saved.clone() }
+}
+
+/// The rules in `s`, ready to edit.
+pub fn Draft.of(s: tidyup.Settings) -> Draft {
+    let rows = tidyup.types().map { t => rule_row(t, s.rules.lookup(std.text.lower(t))) }
+    let exts: Vec<str> = []
+    for key in s.rules.keys_view() { if key.starts_with(".") { exts.push(key.clone()) } }
+    exts.sort()
+    for ext in exts { rows.push(rule_row(ext, s.rules.lookup(ext))) }
+    Draft { rows, removed: [], new_ext: "", new_folder: "" }
+}
+
+pub fn RuleRow.is_type(r: RuleRow) -> bool { !r.key.starts_with(".") }
+
+/// What the settings file should say for `r`. A type sent to its usual folder needs no rule.
+priv fn RuleRow.wanted(r: RuleRow) -> Option<str> {
+    if r.stay { return .Some("-") }
+    let folder = r.folder.trim().clone()
+    if folder.is_empty() || (folder == r.key && r.saved != Option<str>.Some(folder.clone())) { .None } else { .Some(folder) }
+}
+
+/// Why `r` can't be saved, or empty.
+pub fn RuleRow.problem(r: RuleRow) -> str {
+    let folder = r.folder.trim()
+    if r.stay || (folder.is_empty() && r.is_type()) { return "" }
+    if folder.is_empty() { return "Choose a folder for ${r.key}." }
+    if tidyup.folder_ok(folder) { "" } else { "\"$folder\" can't be a folder name." }
+}
+
+/// The extension being added, such as `.pdf` for `PDF`.
+priv fn Draft.extension(d: Draft) -> str {
+    let ext = std.text.lower(d.new_ext.trim())
+    if ext.is_empty() || ext.starts_with(".") { ext } else { ".$ext" }
+}
+
+/// Whether anything has been typed for a new rule.
+pub fn Draft.adding(d: Draft) -> bool { !d.new_ext.trim().is_empty() || !d.new_folder.trim().is_empty() }
+
+/// Why the new rule can't be added, or empty.
+pub fn Draft.new_problem(d: Draft) -> str {
+    let ext = d.extension()
+    if ext.is_empty() { return "Type an extension, such as .pdf." }
+    let odd = false
+    for bad in [" ", "=", "#", "\t"] { if ext.contains(bad) { odd = true } }
+    if odd || !tidyup.is_extension(ext) || !tidyup.folder_ok("a$ext") { return "\"${d.new_ext.trim()}\" isn't one extension." }
+    for r in d.rows { if r.key == ext { return "$ext already has a rule above." } }
+    let folder = d.new_folder.trim()
+    if folder.is_empty() { return "Choose a folder for $ext." }
+    if tidyup.folder_ok(folder) { "" } else { "\"$folder\" can't be a folder name." }
+}
+
+/// The first thing that stops these rules being saved, or empty.
+pub fn Draft.problem(d: Draft) -> str {
+    for r in d.rows {
+        let why = r.problem()
+        if !why.is_empty() { return why }
+    }
+    if d.adding() { d.new_problem() } else { "" }
+}
+
+/// What saving would change in the settings file.
+pub fn Draft.changes(d: Draft) -> Vec<tidyup.RuleChange> {
+    let out: Vec<tidyup.RuleChange> = []
+    for key in d.removed {
+        let back = false
+        for r in d.rows { if r.key == key { back = true } }
+        if !back { out.push(tidyup.RuleChange { key: key.clone(), folder: .None }) }
+    }
+    for r in d.rows {
+        let folder = r.wanted()
+        if folder != r.saved { out.push(tidyup.RuleChange { key: r.key.clone(), folder }) }
+    }
+    out
+}
+
+priv fn Draft.add(mut d: Draft) {
+    if !d.new_problem().is_empty() { return }
+    d.rows.push(RuleRow { key: d.extension(), folder: d.new_folder.trim().clone(), stay: false, saved: .None })
+    d.new_ext = ""
+    d.new_folder = ""
+}
+
+/// Carries out a message that only changes the draft.
+fn Draft.edit(mut d: Draft, msg: Msg) {
+    match msg {
+        .RuleFolder { row, text } => d.rows[row].folder = text.clone()
+        .RuleStay(row) => d.rows[row].stay = !d.rows[row].stay
+        .RemoveRule(row) => {
+            let keep: Vec<RuleRow> = []
+            for i in 0..d.rows.len() { if i != row { keep.push(d.rows[i].clone()) } }
+            if d.rows[row].saved is .Some(_) { d.removed.push(d.rows[row].key.clone()) }
+            d.rows = keep
+        }
+        .NewExtension(text) => d.new_ext = text.clone()
+        .NewFolder(text) => d.new_folder = text.clone()
+        .AddRule => d.add()
+        _ => {}
+    }
+}
+
+/// Opens the rules screen with what the settings file says now.
+fn State.open_rules(mut s: State) needs { std.sys.Fs } {
+    if s.folder.is_empty() { return }
+    try {
+        s.rules = .Some(Draft.of(tidyup.load_settings(s.folder)?))
+    } catch {
+        std.sys.IoError { path, .. } => s.problem = "Can't read $path."
+        tidyup.BadSetting { .. } | std.Malformed { .. } => s.load()
+    }
+}
+
+/// Saves the rules, closes the screen and makes a fresh plan. If that fails, the screen stays open.
+fn State.save_rules(mut s: State) needs { std.sys.Fs } {
+    let .Some(open) = s.rules else { return }
+    let d = open.clone()
+    if !d.problem().is_empty() { return }
+    if d.adding() { d.add() }
+    s.rules_error = ""
+    try {
+        tidyup.save_settings(s.folder, d.changes())?
+        s.rules = .None
+        s.note = "Rules saved"
+        s.failed = []
+        s.load()
+        s.fold_long()
+    } catch {
+        std.sys.IoError { path, .. } => s.rules_error = "Not saved: $path can't be written."
+        tidyup.BadSetting { line, .. } => s.rules_error = "Not saved: line $line of .tidyup.conf has a mistake."
+        std.Malformed { .. } => s.rules_error = "Not saved: .tidyup.conf isn't readable text."
+    }
+}

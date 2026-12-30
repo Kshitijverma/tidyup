@@ -129,3 +129,86 @@ test "the wheel scrolls a long plan" {
         assert before.y > 660.0 && after.y < 660.0
     }
 }
+
+priv const CONF: str = "# mine\nImages = Pics\nCode = -\n.epub = Books\n"
+
+priv fn ruled() -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/d")?
+    std.sys.write_text("/d/.tidyup.conf", CONF)?
+    messy()?
+}
+
+priv fn draft(s: State) -> Draft { s.rules.clone() ?? Draft { rows: [], removed: [], new_ext: "", new_folder: "" } }
+
+test "the rules screen shows the settings file, and saving nothing leaves it alone" {
+    provide { std.sys.MemFs } {
+        let s = ruled()?
+        s.on(.Rules)
+        let d = draft(s)
+        assert d.rows.len() == 10 && d.rows[0].folder == "Pics" && d.rows[1].folder == "Videos"
+        assert d.rows[7].stay && d.rows[9].key == ".epub" && d.changes().is_empty()
+        s.on(.RuleFolder { row: 0, text: "Other pics" })
+        s.on(.CancelRules)
+        assert s.rules is .None && std.sys.Fs.read_text("/d/.tidyup.conf")? == CONF
+        s.on(.Rules)
+        s.on(.SaveRules)
+        assert s.rules is .None && std.sys.Fs.read_text("/d/.tidyup.conf")? == CONF
+    }
+}
+
+test "saved rules keep comments and change the plan" {
+    provide { std.sys.MemFs } {
+        let s = ruled()?
+        s.on(.Rules)
+        s.on(.RuleFolder { row: 0, text: "" })
+        s.on(.RuleStay(3))
+        s.on(.RuleStay(7))
+        s.on(.RemoveRule(9))
+        s.on(.NewExtension("PNG"))
+        s.on(.NewFolder(" Shots "))
+        s.on(.SaveRules)
+        assert s.rules is .None && s.note == "Rules saved"
+        assert std.sys.Fs.read_text("/d/.tidyup.conf")? == "# mine\nDocuments = -\n.png = Shots\n"
+        assert s.moves.len() == 2 && s.moves[0].to == "Shots/a.png"
+    }
+}
+
+test "removing a rule and adding it back is one change" {
+    provide { std.sys.MemFs } {
+        let s = ruled()?
+        s.on(.Rules)
+        s.on(.RemoveRule(9))
+        s.on(.NewExtension(".epub"))
+        s.on(.NewFolder("Reading"))
+        s.on(.AddRule)
+        assert !draft(s).adding()
+        s.on(.SaveRules)
+        assert std.sys.Fs.read_text("/d/.tidyup.conf")? == "# mine\nImages = Pics\nCode = -\n.epub = Reading\n"
+    }
+}
+
+test "rules that can't work are explained and not saved" {
+    provide { std.sys.MemFs } {
+        let s = ruled()?
+        s.on(.Rules)
+        s.on(.RuleFolder { row: 1, text: "a/b" })
+        assert draft(s).problem() == "\"a/b\" can't be a folder name."
+        s.on(.SaveRules)
+        assert s.rules is .Some(_) && std.sys.Fs.read_text("/d/.tidyup.conf")? == CONF
+        s.on(.RuleFolder { row: 1, text: "Videos" })
+        for bad in [".epub", "tar.gz", "a b", "."] {
+            s.on(.NewExtension(bad.clone()))
+            s.on(.NewFolder("X"))
+            assert !draft(s).new_problem().is_empty()
+        }
+        s.on(.NewExtension(""))
+        s.on(.NewFolder(""))
+        assert draft(s).problem() == ""
+        // Someone breaks the file while the screen is open.
+        std.sys.write_text("/d/.tidyup.conf", "nonsense")?
+        s.on(.RuleStay(2))
+        s.on(.SaveRules)
+        assert s.rules is .Some(_) && s.rules_error.starts_with("Not saved")
+        assert std.sys.Fs.read_text("/d/.tidyup.conf")? == "nonsense"
+    }
+}

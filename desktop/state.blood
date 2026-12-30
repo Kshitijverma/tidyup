@@ -5,7 +5,7 @@ namespace tidyup.desktop
 priv const LONG_PLAN: u64 = 60
 
 /// Something the user asked for.
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     Browse,
     Refresh,
@@ -19,6 +19,19 @@ pub enum Msg {
     Apply,
     Undo,
     Dismiss,
+    /// Opens the rules screen.
+    Rules,
+    /// Leaves the rules screen without saving.
+    CancelRules,
+    SaveRules,
+    /// New text for a rule's folder.
+    RuleFolder { row: u64, text: str },
+    /// Switches a rule between moving files and leaving them.
+    RuleStay(u64),
+    RemoveRule(u64),
+    NewExtension(str),
+    NewFolder(str),
+    AddRule,
 }
 
 /// One destination and the places of its moves in the plan.
@@ -45,6 +58,10 @@ pub struct State {
     note: str = "",
     failed: Vec<tidyup.Failure> = [],
     undoable: u64 = 0,
+    /// The rules being edited, while that screen is open.
+    rules: Option<Draft> = .None,
+    /// Why saving the rules failed, or empty.
+    rules_error: str = "",
 }
 
 /// How many moves are ticked.
@@ -124,10 +141,15 @@ pub fn State.open(mut s: State, folder: str) needs { std.sys.Fs } {
     s.folded = Set.new()
     s.note = ""
     s.failed = []
+    s.rules = .None
     s.load()
-    if s.moves.len() > LONG_PLAN {
-        for g in s.groups { let _ = s.folded.insert(std.text.lower(g.name)) }
-    }
+    s.fold_long()
+}
+
+/// Folds every destination of a long plan.
+fn State.fold_long(mut s: State) {
+    if s.moves.len() <= LONG_PLAN { return }
+    for g in s.groups { let _ = s.folded.insert(std.text.lower(g.name)) }
 }
 
 priv fn State.finish(mut s: State, verb: str, move out: tidyup.Outcome) needs { std.sys.Fs } {
@@ -182,5 +204,13 @@ pub fn State.on(mut s: State, msg: Msg) needs { std.sys.Fs } {
         .Apply => s.apply()
         .Undo => s.undo()
         .Dismiss => { s.note = ""; s.failed = [] }
+        .Rules => { s.rules_error = ""; s.open_rules() }
+        .CancelRules => s.rules = .None
+        .SaveRules => s.save_rules()
+        _ => if s.rules is .Some(d) {
+            let draft = d.clone()
+            draft.edit(msg)
+            s.rules = .Some(draft)
+        }
     }
 }

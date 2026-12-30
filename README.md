@@ -21,7 +21,8 @@ move are two separate steps.
 
 `tidyup-desktop.exe` opens on Downloads, or on the folder you name. It lists each file under the
 folder it would go to. Untick anything that should stay, then press Move. Undo puts the last run
-back, and works across the window and the command line. Settings are still edited in the file below.
+back, and works across the window and the command line. Rules edits the settings below, keeping any
+comments you wrote in the file.
 
 ## Settings
 

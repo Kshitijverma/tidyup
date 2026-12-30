@@ -125,3 +125,29 @@ test "only the given moves happen, and a missing file is reported" {
         assert undo("/d")?.done == 1 && undoable("/d")? == 0
     }
 }
+
+test "editing settings keeps comments, order, spacing and line endings" {
+    let text = "\u{feff}# mine\r\nImages = Pics\r\n\r\n# books\r\n  .EPUB= Books\r\n# Audio = old\r\nCode = -"
+    let changes: Vec<RuleChange> = [
+        RuleChange { key: "Images", folder: .Some("Photos & Videos") }
+        RuleChange { key: ".epub", folder: .Some("Reading") }
+        RuleChange { key: "Audio", folder: .Some("Music") }
+        RuleChange { key: "Code", folder: .None }
+    ]
+    assert edit_settings(text, changes) == "\u{feff}# mine\r\nImages = Photos & Videos\r\n\r\n# books\r\n  .EPUB= Reading\r\n# Audio = old\r\nAudio = Music\r\n"
+    assert edit_settings(text, []) == text
+    assert edit_settings("", [RuleChange { key: ".pdf", folder: .Some("Papers") }]) == ".pdf = Papers\n"
+}
+
+test "saving settings changes nothing if the file already has a mistake" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let change: Vec<RuleChange> = [RuleChange { key: "Images", folder: .Some("Pics") }]
+        save_settings("/d", change)?
+        assert std.sys.Fs.read_text("/d/.tidyup.conf")? == "Images = Pics\n"
+        assert !std.sys.Fs.exists("/d/.tidyup.conf.new")?
+        put(".tidyup.conf", "nonsense")?
+        let failed = try { save_settings("/d", change)?; false } catch { BadSetting { .. } => true, _ => ? }
+        assert failed && std.sys.Fs.read_text("/d/.tidyup.conf")? == "nonsense"
+    }
+}

@@ -1,0 +1,98 @@
+/// How the rules screen looks.
+namespace tidyup.desktop
+
+priv const KEY_W: f32 = 150.0
+
+/// A one-line text box.
+priv fn text_box(mut v: ui.View<Msg>, key: str, label: str, value: str, wrong: bool, w: ui.Sizing, p: Palette, send: |move str| -> Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(p.bg), border_w: 1.0, border: .Some(if wrong { p.warn } else { p.line }), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0)
+        color: .Some(p.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: id
+    })
+    v.field(key, label, value, ui.FieldSpec { w, h: .Fixed { pt: 32.0 }, style: st }, send)
+}
+
+priv fn rule_row_view(r: RuleRow, i: u64, theme: ui.tokens.Theme, mut v: ui.View<Msg>, p: Palette) {
+    let (icon, tint) = type_icon(if r.is_type() { r.key.clone() } else { tidyup.category("a${r.key}") }, theme)
+    let name = v.style(sized(13.0, ui.FACE_SEMIBOLD, p.text))
+    let muted = v.style(sized(13.0, ui.FACE_REGULAR, p.muted))
+    v.row(r.key, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.system_symbol("icon", icon, 18.0, 15.0, ui.FACE_REGULAR, .Color { color: tint })
+        v.decorative()
+        v.text_box("key", r.key, .Fixed { pt: KEY_W }, .Hug, name)
+        if r.stay {
+            v.text_box("stays", "These files stay where they are", .Fill, .Hug, muted)
+        } else {
+            text_box(mut v, "folder", "Folder for ${r.key}", r.folder, !r.problem().is_empty(), .Fill, p) { move text => .RuleFolder { row: i, text } }
+        }
+        let stay = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), hover_bg: .Some(p.line), focus_for: v.scope_id().child("stay") })
+        v.row("stay", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, style: stay }) { mut v =>
+            v.on_click(.RuleStay(i))
+            v.describe_switch(r.stay)
+            v.describe_label("Don't move ${r.key}")
+            tick_mark(mut v, if r.stay { .All } else { .None }, p)
+            v.text("label", "Don't move", muted)
+        }
+        if !r.is_type() { button(mut v, "remove", "trash", "Remove ${r.key}", .Quiet, true, p, .RemoveRule(i)) }
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, key: str, title: str, detail: str, p: Palette) {
+    v.col(key, ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.text("title", title, v.style(sized(14.0, ui.FACE_SEMIBOLD, p.text)))
+        v.describe_heading()
+        v.text("detail", detail, v.style(sized(12.0, ui.FACE_REGULAR, p.muted)))
+    }
+}
+
+/// The last row of the extension card, for typing a new rule.
+priv fn add_row(d: Draft, mut v: ui.View<Msg>, p: Palette) {
+    let wrong = d.adding() && !d.new_problem().is_empty()
+    v.row("add", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        let muted = v.style(sized(13.0, ui.FACE_REGULAR, p.muted))
+        v.text("send", "Send", muted)
+        text_box(mut v, "ext", "New extension", d.new_ext, wrong && !d.new_ext.is_empty() && !d.new_folder.is_empty(), .Fixed { pt: 90.0 }, p) { move text => .NewExtension(text) }
+        v.on_key(.Enter, ui.Mods {}, .AddRule)
+        v.text("to", "files to", muted)
+        text_box(mut v, "folder", "Folder for the new extension", d.new_folder, false, .Fill, p) { move text => .NewFolder(text) }
+        v.on_key(.Enter, ui.Mods {}, .AddRule)
+        button(mut v, "add", "plus", "Add", .Plain, d.adding() && !wrong, p, .AddRule)
+    }
+}
+
+fn draw_rules(s: State, d: Draft, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let card = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.line), radius: 10.0, clip_children: true })
+    let problem = d.problem()
+    let changed = !d.changes().is_empty() || d.adding()
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .SaveRules)
+    v.col("top", ui.Box { gap: 2.0, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 14.0 } }) { mut v =>
+        let title = sized(20.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("title", fit(mut v, "Rules for ${folder_name(s.folder)}", title.font, width - 48.0), v.style(title))
+        v.describe_heading()
+        v.text("detail", "Choose the subfolder each kind of file goes to. Nothing moves until you press Move.", v.style(sized(12.0, ui.FACE_REGULAR, p.muted)))
+    }
+    v.scroll("list", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 20.0 } }) { mut v =>
+        section(mut v, "by_type", "By type", "Leave a box empty to use the usual folder, named after the type.", p)
+        v.col("types", ui.Box { style: card, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            for i in 0..d.rows.len() { if d.rows[i].is_type() { rule_row_view(d.rows[i], i, s.theme, mut v, p) } }
+        }
+        section(mut v, "by_ext", "By extension", "These beat the rule for the file's type.", p)
+        v.col("exts", ui.Box { style: card, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            for i in 0..d.rows.len() { if !d.rows[i].is_type() { rule_row_view(d.rows[i], i, s.theme, mut v, p) } }
+            add_row(d, mut v, p)
+        }
+    }
+    let bar = v.style(ui.Style { bg: .Some(p.card), pad: ui.Insets.xy(24.0, 14.0) })
+    v.rect("edge", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
+    v.row("bottom", ui.Box { align: .Center, gap: 10.0, style: bar }) { mut v =>
+        let bad = !problem.is_empty() || !s.rules_error.is_empty()
+        let text = if !problem.is_empty() { problem } else if bad { s.rules_error } else if changed { "You have unsaved changes." } else { "Saved in .tidyup.conf in this folder." }
+        let look = sized(12.0, ui.FACE_REGULAR, if bad { p.warn } else { p.muted })
+        v.text("status", fit(mut v, text, look.font, width - 290.0), v.style(look))
+        v.describe_live_polite()
+        v.space()
+        button(mut v, "cancel", "xmark", "Cancel", .Plain, true, p, .CancelRules)
+        button(mut v, "save", "checkmark", "Save rules", .Main, changed && problem.is_empty(), p, .SaveRules)
+    }
+}

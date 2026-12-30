@@ -2,7 +2,7 @@
 namespace tidyup.desktop
 
 /// The window's colors.
-priv struct Palette {
+struct Palette {
     bg: ui.Color,
     card: ui.Color,
     line: ui.Color,
@@ -15,7 +15,7 @@ priv struct Palette {
     warn: ui.Color,
 }
 
-priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
 priv fn palette(theme: ui.tokens.Theme) -> Palette {
     match theme {
@@ -30,9 +30,9 @@ priv fn palette(theme: ui.tokens.Theme) -> Palette {
     }
 }
 
-/// The icon and color for a file, by its built-in type.
-priv fn file_icon(name: str, theme: ui.tokens.Theme) -> (str, ui.Color) {
-    let look: (str, u32, u32) = match tidyup.category(name) {
+/// The icon and color for a built-in type.
+fn type_icon(kind: str, theme: ui.tokens.Theme) -> (str, ui.Color) {
+    let look: (str, u32, u32) = match kind {
         "Images" => ("photo", 0xc4a1ff, 0x7440c4),
         "Videos" => ("video", 0xff9bb3, 0xb52b52),
         "Audio" => ("waveform.badge.plus", 0xffb27a, 0xa84d00),
@@ -47,7 +47,7 @@ priv fn file_icon(name: str, theme: ui.tokens.Theme) -> (str, ui.Color) {
     (icon, rgb(if theme is .Dark { dark } else { light }))
 }
 
-priv fn sized(pt: f32, face: u8, color: ui.Color) -> ui.Style {
+fn sized(pt: f32, face: u8, color: ui.Color) -> ui.Style {
     ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) }
 }
 
@@ -59,7 +59,7 @@ pub fn folder_name(path: str) -> str {
 }
 
 /// `text` cut in the middle to fit `max` points, so a file's extension stays visible.
-priv fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, max: f32) -> str {
+fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, max: f32) -> str {
     if v.measure_text(text, font) <= max { return text.clone() }
     let lo: u64 = 0
     let hi = text.len()
@@ -76,10 +76,10 @@ priv fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, max: f32) -> str {
 }
 
 @derive(Copy, Eq)
-priv enum Look { Main, Plain, Quiet }
+enum Look { Main, Plain, Quiet }
 
 /// A button with an icon and, unless `label` is hidden, its text.
-priv fn button(mut v: ui.View<Msg>, key: str, icon: str, label: str, look: Look, enabled: bool, p: Palette, msg: Msg) {
+fn button(mut v: ui.View<Msg>, key: str, icon: str, label: str, look: Look, enabled: bool, p: Palette, move msg: Msg) {
     let (bg, ink, line) = match look {
         .Main if !enabled => (p.line, p.text, p.line)
         .Main => (p.accent, p.on_accent, p.accent)
@@ -96,7 +96,7 @@ priv fn button(mut v: ui.View<Msg>, key: str, icon: str, label: str, look: Look,
     })
     let text = v.style(sized(13.0, ui.FACE_SEMIBOLD, ink))
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, style: st }) { mut v =>
-        if enabled { v.on_click(msg) } else { v.describe(ui.DISABLED, "") }
+        if enabled { v.on_click(msg.clone()) } else { v.describe(ui.DISABLED, "") }
         v.describe_label(label)
         v.system_symbol("icon", icon, 16.0, 14.0, ui.FACE_REGULAR, .Color { color: ink })
         v.decorative()
@@ -105,7 +105,7 @@ priv fn button(mut v: ui.View<Msg>, key: str, icon: str, label: str, look: Look,
 }
 
 /// A tick box. The caller makes it, or the row around it, clickable.
-priv fn tick_mark(mut v: ui.View<Msg>, ticks: Ticks, p: Palette) {
+fn tick_mark(mut v: ui.View<Msg>, ticks: Ticks, p: Palette) {
     let on = !(ticks is .None)
     let st = v.style(ui.Style {
         radius: 4.0, border_w: 1.5
@@ -122,11 +122,11 @@ priv fn tick_mark(mut v: ui.View<Msg>, ticks: Ticks, p: Palette) {
 }
 
 /// A tick box that is its own button.
-priv fn tick_button(mut v: ui.View<Msg>, key: str, label: str, ticks: Ticks, p: Palette, msg: Msg) {
+fn tick_button(mut v: ui.View<Msg>, key: str, label: str, ticks: Ticks, p: Palette, move msg: Msg) {
     let id = v.scope_id().child(key)
     let st = v.style(ui.Style { pad: ui.Insets.all(6.0), radius: 6.0, hover_bg: .Some(p.line), focus_for: id })
     v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
-        v.on_click(msg)
+        v.on_click(msg.clone())
         v.describe_switch(ticks is .All)
         v.describe_label(label)
         tick_mark(mut v, ticks, p)
@@ -137,7 +137,7 @@ priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
     let tile = v.style(ui.Style { bg: .Some(p.accent.with_alpha(0.16)), radius: 10.0, pad: ui.Insets.all(10.0) })
     let title = sized(20.0, ui.FACE_SEMIBOLD, p.text)
     let path = sized(12.0, ui.FACE_REGULAR, p.muted)
-    let room = width - 290.0
+    let room = width - 390.0
     v.row("top", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 16.0 } }) { mut v =>
         v.stack("tile", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, style: tile }) { mut v =>
             v.decorative()
@@ -150,6 +150,7 @@ priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
             if !s.folder.is_empty() { v.text("path", fit(mut v, s.folder, path.font, room), v.style(path)) }
         }
         button(mut v, "refresh", "arrow.clockwise", "Refresh", .Quiet, true, p, .Refresh)
+        button(mut v, "rules", "slider.horizontal.3", "Rules", .Plain, s.problem.is_empty(), p, .Rules)
         button(mut v, "browse", "folder", "Browse", .Plain, true, p, .Browse)
     }
 }
@@ -181,7 +182,7 @@ priv fn file_row(s: State, i: u64, mut v: ui.View<Msg>, p: Palette, width: f32) 
     let on = s.ticked[i]
     let id = v.id_at("", i)
     let st = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }, hover_bg: .Some(ui.Color.over_srgb(p.card, p.text, 0.05)), pressed_bg: .Some(ui.Color.over_srgb(p.card, p.text, 0.09)), focus_for: id })
-    let (icon, tint) = file_icon(m.from, s.theme)
+    let (icon, tint) = type_icon(tidyup.category(m.from), s.theme)
     let name = sized(13.0, ui.FACE_REGULAR, if on { p.text } else { p.muted })
     let hint = sized(12.0, ui.FACE_REGULAR, p.warn)
     let new_name = m.to.split("/")[1].clone()
@@ -278,6 +279,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let p = palette(s.theme)
     let width = v.width()
     let root = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text) })
+    if s.rules is .Some(d) {
+        v.col("rules", ui.Box { h: .Fill, style: root }) { mut v => draw_rules(s, d, mut v, p, width) }
+        return
+    }
     v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Browse)
     if s.undoable > 0 { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }

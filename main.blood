@@ -79,16 +79,24 @@ pub struct BadSetting {
     why: str,
 }
 
+/// Every built-in type, as written in the settings file.
+pub fn types() -> Vec<str> {
+    ["Images", "Videos", "Audio", "Documents", "Spreadsheets", "Archives", "Installers", "Code", "Other"]
+}
+
 /// Whether `key` is a built-in type name, in lowercase.
 priv fn is_type(key: str) -> bool {
-    match key {
-        "images" | "videos" | "audio" | "documents" | "spreadsheets" | "archives" | "installers" | "code" | "other" => true,
-        _ => false,
-    }
+    for t in types() { if std.text.lower(t) == key { return true } }
+    false
+}
+
+/// Whether `key` is one extension, such as `.pdf`.
+pub fn is_extension(key: str) -> bool {
+    key.starts_with(".") && key.len() > 1 && !key[1..key.len()].contains(".")
 }
 
 /// Whether `name` is safe as the name of one subfolder, on Windows too.
-priv fn folder_ok(name: str) -> bool {
+pub fn folder_ok(name: str) -> bool {
     if name.is_empty() || name.starts_with(".") || name.ends_with(".") { return false }
     for bad in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\t"] {
         if name.contains(bad) { return false }
@@ -107,13 +115,66 @@ pub fn parse_settings(text: str) -> Settings fails { BadSetting } {
         let at = row.find("=") catch { NotFound { .. } => { fail BadSetting { line, why: "expected: type = folder" } } }
         let key = std.text.lower(row[0..at].trim())
         let folder = row[at + 1..row.len()].trim()
-        let is_ext = key.starts_with(".") && key.len() > 1 && !key[1..key.len()].contains(".")
-        if !is_ext && !is_type(key) { fail BadSetting { line, why: "unknown type '$key'" } }
+        if !is_extension(key) && !is_type(key) { fail BadSetting { line, why: "unknown type '$key'" } }
         if folder != "-" && !folder_ok(folder) { fail BadSetting { line, why: "'$folder' can't be used as a folder name" } }
         if s.rules.contains(key) { fail BadSetting { line, why: "'$key' is set twice" } }
         s.rules.insert(key.clone(), folder.clone())
     }
     s
+}
+
+/// A new folder for one type or extension, or `.None` to drop its rule.
+@derive(Eq, Show)
+pub struct RuleChange {
+    key: str,
+    folder: Option<str>,
+}
+
+/// `text` with `changes` made. Comments, blank lines, other rules and line endings stay as they were.
+pub fn edit_settings(text: str, changes: Vec<RuleChange>) -> str {
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let found: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let row = raw.replace("\u{feff}", "").trim()
+        let at = if row.starts_with("#") { 0 } else { raw.find("=") catch { NotFound { .. } => 0 } }
+        let name = raw[0..at].clone().replace("\u{feff}", "")
+        let key = std.text.lower(name.trim())
+        let line = Option<str>.Some(raw.clone())
+        for c in changes {
+            if at == 0 || std.text.lower(c.key) != key { continue }
+            let _ = found.insert(key.clone())
+            line = match c.folder {
+                .Some(folder) => .Some("${raw[0..at]}= $folder${if raw.ends_with("\r") { "\r" } else { "" }}")
+                .None => .None
+            }
+        }
+        if line is .Some(l) { out.push(l) }
+    }
+    let new = std.text.join(out, "\n")
+    // Dropping the last line can leave the one before it with half of its line ending.
+    if new.ends_with("\r") && !text.ends_with("\r") { new.push("\n") }
+    for c in changes {
+        if found.contains(std.text.lower(c.key)) { continue }
+        if c.folder is .Some(folder) {
+            if !new.is_empty() && !new.ends_with("\n") { new.push(end) }
+            new.push("${c.key} = $folder$end")
+        }
+    }
+    new
+}
+
+/// Makes `changes` in `folder`'s settings file. The new file replaces the old one in a single step.
+/// Fails without changing anything if the result would not be readable.
+pub fn save_settings(folder: str, changes: Vec<RuleChange>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadSetting } {
+    if changes.is_empty() { return }
+    let path = std.path.join(folder, SETTINGS)
+    let old = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+    let new = edit_settings(old, changes)
+    let _ = parse_settings(new)?
+    let draft = "$path.new"
+    std.sys.write_text(draft, new)?
+    std.sys.Fs.rename(draft, path)?
 }
 
 /// The settings for `folder`, or none if it has no settings file.
