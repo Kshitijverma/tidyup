@@ -29,7 +29,7 @@ test "a plan changes nothing and leaves subfolders alone" {
         std.sys.Fs.make_dir_all("/d/keep")?
         put("keep/x.png", "x")?
         put("a.png", "a")?
-        assert plan("/d")? == [Move { from: "a.png", to: "Images/a.png" }]
+        assert plan("/d", load_settings("/d")?)? == [Move { from: "a.png", to: "Images/a.png" }]
         assert std.sys.Fs.exists("/d/a.png")? && !std.sys.Fs.exists("/d/Images")?
     }
 }
@@ -39,7 +39,7 @@ test "a clashing name never overwrites" {
         std.sys.Fs.make_dir_all("/d/Images")?
         put("Images/a.png", "old")?
         put("a.png", "new")?
-        let out = apply("/d", plan("/d")?)?
+        let out = apply("/d", plan("/d", load_settings("/d")?)?)?
         assert out.done == 1 && out.failed.is_empty()
         assert std.sys.Fs.read_text("/d/Images/a.png")? == "old"
         assert std.sys.Fs.read_text("/d/Images/a (1).png")? == "new"
@@ -50,9 +50,9 @@ test "undo reverses one run at a time" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
         put("a.png", "a")?
-        let _ = apply("/d", plan("/d")?)?
+        let _ = apply("/d", plan("/d", load_settings("/d")?)?)?
         put("b.pdf", "b")?
-        let _ = apply("/d", plan("/d")?)?
+        let _ = apply("/d", plan("/d", load_settings("/d")?)?)?
         assert undo("/d")?.done == 1
         assert std.sys.Fs.exists("/d/b.pdf")? && !std.sys.Fs.exists("/d/a.png")?
         assert undo("/d")?.done == 1
@@ -65,12 +65,47 @@ test "undo refuses to overwrite and keeps the entry" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
         put("a.png", "first")?
-        let _ = apply("/d", plan("/d")?)?
+        let _ = apply("/d", plan("/d", load_settings("/d")?)?)?
         put("a.png", "second")?
         let out = undo("/d")?
         assert out.done == 0 && out.failed.len() == 1
         assert std.sys.Fs.read_text("/d/a.png")? == "second"
         assert std.sys.Fs.read_text("/d/Images/a.png")? == "first"
         assert std.sys.Fs.exists("/d/.tidyup-log")?
+    }
+}
+
+priv fn why(text: str) -> str {
+    try { let _ = parse_settings(text)?; "" } catch { BadSetting { line, why } => "$line: $why" }
+}
+
+test "settings choose folders, and extensions beat types" {
+    let s = parse_settings("\u{feff}# mine\r\nImages = Photos & Videos\r\n\r\n.EPUB = Books\r\nother = -\r\n")?
+    assert folder_for(s, "a.PNG") == .Some("Photos & Videos")
+    assert folder_for(s, "b.epub") == .Some("Books")
+    assert folder_for(s, "c.pdf") == .Some("Documents")
+    assert folder_for(s, "d.xyz") == .None
+}
+
+test "bad settings name the line" {
+    assert why("Images = A\nnonsense") == "2: expected: type = folder"
+    assert why("Pictures = A") == "1: unknown type 'pictures'"
+    assert why("Images = A\nimages = B") == "2: 'images' is set twice"
+    for bad in ["", "..", "../up", "C:\\x", "/abs", "a/b", "dot."] {
+        assert why("Images = $bad") == "1: '$bad' can't be used as a folder name"
+    }
+}
+
+test "files go to the chosen folder and undo brings them back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        put(".tidyup.conf", "Images = Photos & Videos\nOther = -")?
+        put("a.png", "a")?
+        put("b.xyz", "b")?
+        assert apply("/d", plan("/d", load_settings("/d")?)?)?.done == 1
+        assert std.sys.Fs.exists("/d/Photos & Videos/a.png")? && std.sys.Fs.exists("/d/b.xyz")?
+        assert !std.sys.Fs.exists("/d/Images")?
+        assert undo("/d")?.done == 1
+        assert std.sys.Fs.exists("/d/a.png")?
     }
 }

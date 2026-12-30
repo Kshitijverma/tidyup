@@ -17,6 +17,22 @@ tidyup --undo Downloads     # put back the files from the last run
 Don't let other programs write to the folder while it runs: the check for an existing name and the
 move are two separate steps.
 
+## Settings
+
+To use your own folders, put a file called `.tidyup.conf` in the folder you tidy:
+
+```text
+# type or extension = folder
+Images = Photos & Videos
+Videos = Photos & Videos
+.epub = Books
+Other = -
+```
+
+The types are Images, Videos, Audio, Documents, Spreadsheets, Archives, Installers, Code and Other.
+An extension's rule beats its type's rule, and `-` leaves those files where they are. Anything you
+don't mention uses the usual folder. A mistake in the file stops the run before anything moves.
+
 ## Build
 
 Needs Blood 0.0.26. Blood is pre-alpha, so other versions may not work. Tested on Windows 11 only.
