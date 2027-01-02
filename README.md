@@ -47,6 +47,7 @@ Needs Blood 0.0.26. Blood is pre-alpha, so other versions may not work. Tested o
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test    # run every test
 powershell -ExecutionPolicy Bypass -File build.ps1          # build both programs
+powershell -ExecutionPolicy Bypass -File build.ps1 -Shortcut   # also add a desktop shortcut
 ```
 
 This builds `tidyup.exe` and `tidyup-desktop.exe`. It needs Clang, the Visual Studio C++ Build Tools and a Windows SDK. The plan for the window is

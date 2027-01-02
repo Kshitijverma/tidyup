@@ -1,6 +1,6 @@
 # Builds the command line tool (tidyup.exe) and the window (tidyup-desktop.exe).
-# With -Test, runs every test instead.
-param([switch]$Test)
+# With -Test, runs every test instead. With -Shortcut, also puts a shortcut to the window on your desktop.
+param([switch]$Test, [switch]$Shortcut)
 $ErrorActionPreference = 'Stop'
 
 # Blood trusts Microsoft's headers only where these variables say they are.
@@ -25,6 +25,14 @@ try {
     foreach ($program in @(@('tidyup.main', 'tidyup.exe'), @('tidyup.desktop.main', 'tidyup-desktop.exe'))) {
         & blood build $program[0] -o $program[1]
         if ($LASTEXITCODE -ne 0) { throw "Could not build $($program[1])." }
+    }
+    if ($Shortcut) {
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\tidyup.lnk")
+        $link.TargetPath = "$PSScriptRoot\tidyup-desktop.exe"
+        $link.WorkingDirectory = $PSScriptRoot
+        $link.Description = 'Sort a folder into subfolders'
+        $link.Save()
+        "Shortcut: $($link.FullName)"
     }
 } finally {
     Pop-Location
